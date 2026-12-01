@@ -27,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,10 +42,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.example.diceroller.game.Difficulty
 import com.example.diceroller.game.GameSession
 import com.example.diceroller.game.HopResult
@@ -54,6 +57,13 @@ import com.example.diceroller.game.Wallet
 import com.example.diceroller.game.formatChips
 import com.example.diceroller.game.formatMultiplier
 import com.example.diceroller.game.multiplierTable
+import com.example.diceroller.history.HistoryDatabase
+import com.example.diceroller.history.AccountRepository
+import com.example.diceroller.history.PlayerAccount
+import com.example.diceroller.history.RoundHistory
+import com.example.diceroller.history.RoundHistoryRepository
+import com.example.diceroller.history.PlayerStats
+import com.example.diceroller.history.WalletTransaction
 import com.example.diceroller.ui.theme.CashFace
 import com.example.diceroller.ui.theme.CashInk
 import com.example.diceroller.ui.theme.Field
@@ -75,8 +85,18 @@ private val FieldLine = Color(0xFF2A3544)
 private val ChipFace = Color(0xFF2C384A)
 
 @Composable
-fun ChickenRoadScreen(modifier: Modifier = Modifier) {
-    val session = remember { GameSession(Wallet(100)) }
+fun ChickenRoadScreen(
+    modifier: Modifier = Modifier,
+    account: PlayerAccount? = null,
+    accountRepository: AccountRepository? = null,
+    historyRepositoryOverride: RoundHistoryRepository? = null,
+    onLogout: () -> Unit = {},
+    random: Random = Random.Default
+) {
+    val context = LocalContext.current
+    val historyRepository = historyRepositoryOverride
+        ?: remember { RoundHistoryRepository(HistoryDatabase(context.applicationContext)) }
+    val session = remember(account?.id) { GameSession(Wallet(account?.balance ?: 100)) }
     var tick by remember { mutableIntStateOf(0) }
     var bet by remember { mutableIntStateOf(10) }
     var difficulty by remember { mutableStateOf(Difficulty.MEDIUM) }
@@ -91,10 +111,39 @@ fun ChickenRoadScreen(modifier: Modifier = Modifier) {
     var hitLane by remember { mutableStateOf<Int?>(null) }
     var carHitProgress by remember { mutableStateOf(0f) }
     var squash by remember { mutableStateOf(0f) }
+    var showHistory by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf<List<RoundHistory>>(emptyList()) }
+    var stats by remember { mutableStateOf(PlayerStats(0, 0, 0, 0, 0, 0.0, 0.0)) }
+    var transactions by remember { mutableStateOf<List<WalletTransaction>>(emptyList()) }
+    var recordedRound by remember { mutableStateOf<Round?>(null) }
     val hop = remember { Animatable(0f) }
     val slam = remember { Animatable(0f) }
     val flatten = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+
+    fun recordIfFinished(current: Round) {
+        if (current.status != RoundStatus.ACTIVE && recordedRound !== current) {
+            recordedRound = current
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                if (account != null) {
+                    historyRepository.recordSettledRound(account.id, current, session.wallet.balance)
+                } else {
+                    historyRepository.record(current)
+                }
+            }
+        }
+    }
+
+    fun persistBalance() {
+        if (account != null && accountRepository != null) {
+            val playerId = account.id
+            val balance = session.wallet.balance
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                accountRepository.updateBalance(playerId, balance)
+            }
+        }
+    }
 
     tick
     val active = round
@@ -156,6 +205,7 @@ fun ChickenRoadScreen(modifier: Modifier = Modifier) {
                 slamJob.join()
             }
             hopProgress = 1f
+            recordIfFinished(current)
         } else {
             chickenLane = current.stepsCleared
             hopProgress = 0f
@@ -164,6 +214,7 @@ fun ChickenRoadScreen(modifier: Modifier = Modifier) {
                 RoundStatus.CLEARED -> "Made it across. Paid ${formatChips(current.payout)} chips."
                 else -> "Safe at ${formatMultiplier(current.currentMultiplier)}. Cash out or keep going."
             }
+            recordIfFinished(current)
         }
     }
 
@@ -176,7 +227,14 @@ fun ChickenRoadScreen(modifier: Modifier = Modifier) {
         }
         val id = ++runId
         resetBoard()
-        round = session.placeBet(bet, difficulty, Random.Default)
+        round = session.placeBet(bet, difficulty, random)
+        if (account != null) {
+            val playerId = account.id
+            val balanceAfter = session.wallet.balance
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                historyRepository.recordBet(playerId, bet, balanceAfter)
+            }
+        }
         message = if (auto) "Bet locked. Auto is running." else "Bet locked. Press Go — the chicken hops right."
         bump()
         if (!auto) return
@@ -215,6 +273,7 @@ fun ChickenRoadScreen(modifier: Modifier = Modifier) {
         autoRunning = false
         val paid = current.cashOut()
         message = "Cashed out ${formatChips(paid)} chips."
+        recordIfFinished(current)
         bump()
     }
 
@@ -223,6 +282,38 @@ fun ChickenRoadScreen(modifier: Modifier = Modifier) {
             .fillMaxSize()
             .background(Screen)
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("CROSSING", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(account?.username ?: "Guest", color = Muted, fontSize = 12.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = {
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val loaded = historyRepository.recent(account?.id)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        history = loaded
+                        showHistory = true
+                    }
+                }
+            }) { Text("History", color = GoBright) }
+            TextButton(onClick = {
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val playerId = account?.id ?: -1L
+                    val loadedStats = historyRepository.stats(playerId)
+                    val loadedTransactions = historyRepository.transactions(playerId)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        stats = loadedStats
+                        transactions = loadedTransactions
+                        showStats = true
+                    }
+                }
+            }) { Text("Stats", color = GoBright) }
+            TextButton(onClick = onLogout) { Text("Log out", color = Muted) }
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -279,6 +370,15 @@ fun ChickenRoadScreen(modifier: Modifier = Modifier) {
             onAuto = { if (!locked) auto = it },
             onDeposit = { amount ->
                 session.wallet.deposit(amount)
+                if (account != null) {
+                    val playerId = account.id
+                    val balanceAfter = session.wallet.balance
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        historyRepository.recordDeposit(playerId, amount, balanceAfter)
+                    }
+                } else {
+                    persistBalance()
+                }
                 message = "Deposited ${formatChips(amount)} chips."
                 bump()
             },
@@ -286,6 +386,100 @@ fun ChickenRoadScreen(modifier: Modifier = Modifier) {
             onGo = { go() },
             onCashOut = { cashOut() }
         )
+    }
+
+    if (showHistory) {
+        HistoryDialog(history = history, onDismiss = { showHistory = false })
+    }
+    if (showStats) {
+        StatsDialog(
+            stats = stats,
+            transactions = transactions,
+            onDismiss = { showStats = false }
+        )
+    }
+}
+
+@Composable
+private fun HistoryDialog(history: List<RoundHistory>, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Panel)
+                .padding(20.dp)
+        ) {
+            Text("Round history", color = Paper, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            if (history.isEmpty()) {
+                Text("Play a round to see it here.", color = Muted)
+            } else {
+                history.take(8).forEach { item ->
+                    val outcome = if (item.payout > 0) "+${item.payout}" else "Lost"
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("${item.difficulty} · ${item.steps} hops", color = Paper, fontSize = 14.sp)
+                        Text(outcome, color = if (item.payout > 0) GoBright else Muted, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                Text("Close", color = GoBright)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsDialog(
+    stats: PlayerStats,
+    transactions: List<WalletTransaction>,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Panel)
+                .padding(20.dp)
+        ) {
+            Text("Player statistics", color = Paper, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            StatRow("Rounds", stats.totalRounds.toString())
+            StatRow("Win rate", String.format(Locale.US, "%.1f%%", stats.winRatePercent))
+            StatRow("Best multiplier", formatMultiplier(stats.bestMultiplier))
+            StatRow("Deposited", formatChips(stats.totalDeposited))
+            StatRow("Payouts", formatChips(stats.totalPayouts))
+            Spacer(Modifier.height(12.dp))
+            Text("Recent wallet activity", color = Paper, fontWeight = FontWeight.SemiBold)
+            if (transactions.isEmpty()) {
+                Text("No transactions yet.", color = Muted, fontSize = 13.sp)
+            } else {
+                transactions.take(5).forEach { item ->
+                    val sign = if (item.amount >= 0) "+" else ""
+                    StatRow(item.type.lowercase().replace('_', ' '), "$sign${item.amount}")
+                }
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                Text("Close", color = GoBright)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = Muted, fontSize = 14.sp)
+        Text(value, color = Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
