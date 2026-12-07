@@ -1,5 +1,7 @@
 package com.example.diceroller.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Image
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -41,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -77,12 +82,16 @@ import com.example.diceroller.ui.theme.Screen
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.URL
 import java.util.Locale
 import kotlin.random.Random
 
 private val FieldShape = RoundedCornerShape(10.dp)
 private val FieldLine = Color(0xFF2A3544)
 private val ChipFace = Color(0xFF2C384A)
+private const val ReferenceImageUrl =
+    "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=160&q=80"
 
 @Composable
 fun ChickenRoadScreen(
@@ -286,6 +295,12 @@ fun ChickenRoadScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            RemoteReferenceImage(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+            )
+            Spacer(Modifier.width(10.dp))
             Column {
                 Text("CROSSING", color = Paper, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Text(account?.username ?: "Guest", color = Muted, fontSize = 12.sp)
@@ -397,6 +412,35 @@ fun ChickenRoadScreen(
             transactions = transactions,
             onDismiss = { showStats = false }
         )
+    }
+}
+
+/**
+ * Demonstrates loading an image from the internet while keeping the app usable
+ * when the emulator is offline or the remote server is unavailable.
+ */
+@Composable
+private fun RemoteReferenceImage(modifier: Modifier = Modifier) {
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(Unit) {
+        bitmap = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                URL(ReferenceImageUrl).openStream().use(BitmapFactory::decodeStream)
+            }.getOrNull()
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded != null) {
+        Image(
+            bitmap = loaded.asImageBitmap(),
+            contentDescription = "Remote reference image",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Box(modifier = modifier.background(Color(0xFF203447)))
     }
 }
 
